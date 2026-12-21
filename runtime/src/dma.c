@@ -85,6 +85,14 @@ typedef struct {
 
 static DMAAsyncChannel mdec_async[2];
 static DMAAsyncChannel cdrom_async;
+/* Live destination/step of the in-flight CD-ROM DMA.  An asynchronous CD
+ * transfer can wait on disc data for many frames; guest writes to MADR/BCR/
+ * CHCR while it is pending must not redirect the remaining words (Chicken Run
+ * overwrites MADR for a later request and the stragglers otherwise land in the
+ * stack).  These track the transfer's own progress, independent of the
+ * channel registers, and are re-derived from channels[3] on snapshot load. */
+static uint32_t s_cdrom_cur_addr;
+static uint32_t s_cdrom_step;
 static DMAGPULinkedList gpu_linked_list;
 static DMAHostDrawRange s_host_draw[2];
 static const uint8_t *s_host_draw_view[2];
@@ -553,6 +561,8 @@ static void start_async_cdrom_transfer(void) {
     a->remaining_words = a->total_words;
     a->cycles_accum = 0;
     a->start_addr = DMA_RAM_ADDR(channels[3].madr);
+    s_cdrom_cur_addr = a->start_addr;
+    s_cdrom_step = (channels[3].chcr >> 1) & 1u;
     start_cdrom_dma_capture(a->total_words);
 
     if (a->total_words == 0) {
@@ -1551,7 +1561,8 @@ void dma_advance(uint32_t cycles) {
             }
 
             uint32_t words_budget = a->cycles_accum / DMA_CDROM_CYCLES_PER_WORD;
-            uint32_t addr = DMA_RAM_ADDR(channels[3].madr);
+            uint32_t addr = s_cdrom_cur_addr;
+            addr_step = s_cdrom_step ? -4 : 4;
             uint32_t moved = 0;
             g_dma_cur_ch = 3; g_dma_cur_bcr = channels[3].bcr;
             g_dma_initiator_pc = s_dma_ch_initiator_pc[3];  /* deferred: restore kick PC */
@@ -1580,6 +1591,7 @@ void dma_advance(uint32_t cycles) {
 
             if (moved > 0) {
                 a->cycles_accum -= moved * DMA_CDROM_CYCLES_PER_WORD;
+                s_cdrom_cur_addr = addr;
                 channels[3].madr = addr;
                 if (a->remaining_words == 0) {
                     finish_async_cdrom_transfer(addr);
@@ -1608,6 +1620,8 @@ void dma_init(void) {
     memset(channels, 0, sizeof(channels));
     memset(mdec_async, 0, sizeof(mdec_async));
     memset(&cdrom_async, 0, sizeof(cdrom_async));
+    s_cdrom_cur_addr = 0;
+    s_cdrom_step = 0;
     memset(&gpu_linked_list, 0, sizeof(gpu_linked_list));
     memset(delayed_complete, 0, sizeof(delayed_complete));
     dpcr = 0x07654321u; /* default: priorities set, no channels enabled */
@@ -1892,5 +1906,7 @@ int dma_snapshot_read(const uint8_t *p, uint32_t len) {
         gpu_ws_prepass_linked_list(gpu_linked_list.start_addr);
         gpu_ws_restore_linked_list_rank(gpu_linked_list.empty_rank);
     }
+    s_cdrom_cur_addr = DMA_RAM_ADDR(channels[3].madr);
+    s_cdrom_step = (channels[3].chcr >> 1) & 1u;
     return 1;
 }
