@@ -19,8 +19,12 @@ def prepare(data: dict, root: Path, build_root: Path, profile: str, *, effects=F
              '@ENGINE@': Path(__file__).resolve().parents[1]}
     version_file = root / data['title'].get('version_file', 'VERSION')
     version = version_file.read_text(encoding='utf-8').strip().removeprefix('v') if version_file.is_file() else 'development'
-    revision = subprocess.run(['git', 'rev-parse', '--short=12', 'HEAD'], cwd=root,
-                              capture_output=True, text=True, check=False).stdout.strip() or 'nogit'
+    try:
+        revision = subprocess.run(['git', 'rev-parse', '--short=12', 'HEAD'], cwd=root,
+                                  capture_output=True, text=True, check=False).stdout.strip() or 'nogit'
+    except OSError:
+        # Source archive builds on machines without Git installed.
+        revision = 'nogit'
 
     def expand(value):
         if isinstance(value, str):
